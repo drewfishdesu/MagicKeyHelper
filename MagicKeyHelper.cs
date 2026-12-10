@@ -406,6 +406,7 @@ static class BrightnessController {
     private static int pendingDelta = 0;
     private static int pendingMirrorLevel = -1;
     private static volatile int lastDdcSetLevel = -1;
+    private static volatile int lastOwnAdjustTick = unchecked(Environment.TickCount - 10000);
     private static readonly AutoResetEvent signal = new AutoResetEvent(false);
     private static volatile bool running = true;
     private static ManagementEventWatcher wmiWatcher;
@@ -453,8 +454,18 @@ static class BrightnessController {
     }
 
     private static void Worker() {
+        bool ddcDirty = false;
+        int ddcAccumDelta = 0;
+        int? ddcTarget = null;
+        int ddcDueTick = 0;
+
         while (running) {
-            signal.WaitOne();
+            int waitMs = Timeout.Infinite;
+            if (ddcDirty) {
+                int rem = unchecked(ddcDueTick - Environment.TickCount);
+                waitMs = rem > 0 ? rem : 0;
+            }
+            if (waitMs != 0) signal.WaitOne(waitMs);
             if (!running) break;
 
             int delta = Interlocked.Exchange(ref pendingDelta, 0);
@@ -462,19 +473,39 @@ static class BrightnessController {
 
             if (delta != 0) {
                 lock (sync) {
+                    lastOwnAdjustTick = Environment.TickCount;
                     int? target = AdjustLaptopPowerAndWmi(delta);
+                    lastOwnAdjustTick = Environment.TickCount;
                     if (target.HasValue) {
                         lastDdcSetLevel = target.Value;
                         ShowNativeWindows11BrightnessOsd();
                     }
-                    AdjustDdcCi(delta, target);
+                    ddcDirty = true;
+                    ddcAccumDelta += delta;
+                    ddcTarget = target;
+                    ddcDueTick = unchecked(Environment.TickCount + 50);
                 }
             } else if (mirror >= 0) {
                 lock (sync) {
-                    if (mirror != lastDdcSetLevel) {
+                    // Suppress stale WMI brightness echo events right after our own F1/F2 adjustments
+                    if (unchecked(Environment.TickCount - lastOwnAdjustTick) >= 600 && mirror != lastDdcSetLevel) {
                         lastDdcSetLevel = mirror;
-                        AdjustDdcCi(0, mirror);
+                        ddcDirty = true;
+                        ddcAccumDelta = 0;
+                        ddcTarget = mirror;
+                        ddcDueTick = unchecked(Environment.TickCount + 50);
                     }
+                }
+            }
+
+            if (ddcDirty && unchecked(Environment.TickCount - ddcDueTick) >= 0) {
+                int flushDelta = ddcAccumDelta;
+                int? flushTarget = ddcTarget;
+                ddcDirty = false;
+                ddcAccumDelta = 0;
+                ddcTarget = null;
+                lock (sync) {
+                    AdjustDdcCi(flushDelta, flushTarget);
                 }
             }
         }
@@ -626,21 +657,34 @@ static class BatteryReader {
     private static volatile bool active = false;
     private static readonly AutoResetEvent wakeEvent = new AutoResetEvent(false);
     private static readonly object handleLock = new object();
+    private static readonly object stateLock = new object();
     private static IntPtr activeHandle = new IntPtr(-1);
+    private static System.Threading.Timer pollTimer;
 
     private const int LOW_BATTERY_THRESHOLD = 20;
     private const int LOW_BATTERY_RESET = 25;
+    private const int DRAIN_POLL_INTERVAL_MS = 300000; // 5-minute fallback poll for slow battery drain
 
     private static bool? prevPluggedIn = null;
     private static bool? prevCharging = null;
     private static bool notifiedFull = false;
     private static bool notifiedLow = false;
 
-    public static void Start() { new Thread(ReadLoop) { IsBackground = true, Name = "BatteryReader" }.Start(); }
+    public static void Start() {
+        pollTimer = new System.Threading.Timer(PollBatteryCallback, null, Timeout.Infinite, Timeout.Infinite);
+        new Thread(ReadLoop) { IsBackground = true, Name = "BatteryReader" }.Start();
+    }
 
     public static void Stop() {
         running = false;
         active = false;
+        try {
+            if (pollTimer != null) {
+                pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                pollTimer.Dispose();
+                pollTimer = null;
+            }
+        } catch { }
         CancelActiveRead();
         wakeEvent.Set();
     }
@@ -648,16 +692,40 @@ static class BatteryReader {
     public static void SetActive(bool isActive) {
         active = isActive;
         if (!isActive) {
+            try { if (pollTimer != null) pollTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
             CancelActiveRead();
-            LastBattery = -1;
-            LastPluggedIn = false;
-            LastCharging = false;
-            prevPluggedIn = null;
-            prevCharging = null;
-            notifiedFull = false;
-            notifiedLow = false;
+            lock (stateLock) {
+                LastBattery = -1;
+                LastPluggedIn = false;
+                LastCharging = false;
+                prevPluggedIn = null;
+                prevCharging = null;
+                notifiedFull = false;
+                notifiedLow = false;
+            }
+        } else {
+            try { if (pollTimer != null) pollTimer.Change(DRAIN_POLL_INTERVAL_MS, DRAIN_POLL_INTERVAL_MS); } catch { }
         }
         wakeEvent.Set();
+    }
+
+    private static void PollBatteryCallback(object state) {
+        if (!running || !active) return;
+        try {
+            string col02 = Native.FindMagicHidPath("Col02");
+            if (col02 == null) return;
+            IntPtr h = Native.CreateFile(col02, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return;
+            try {
+                byte[] rep = new byte[3];
+                rep[0] = 0x90;
+                if (Native.HidD_GetInputReport(h, rep, 3)) {
+                    ProcessReport(rep[1], rep[2]);
+                }
+            } finally {
+                Native.CloseHandle(h);
+            }
+        } catch { }
     }
 
     private static void CancelActiveRead() {
@@ -674,64 +742,86 @@ static class BatteryReader {
         bool charging = (flags & 0x02) != 0;
         bool isFull = pluggedIn && (pct >= 100 || !charging);
 
-        LastBattery = pct;
-        LastPluggedIn = pluggedIn;
-        LastCharging = charging;
+        string noticeTitle = null;
+        string noticeBody = null;
+        bool changed = false;
 
-        if (!prevPluggedIn.HasValue) {
-            // Initial read on connect/startup: establish baseline silently unless already <= 20% unplugged
-            prevPluggedIn = pluggedIn;
-            prevCharging = charging;
-            notifiedFull = isFull;
-            if (!pluggedIn && pct <= LOW_BATTERY_THRESHOLD) {
-                notifiedLow = true;
-                EmitNotice("Magic Keyboard Low Battery", string.Format("Battery is low ({0}%). Connect a charger soon.", pct));
-            } else {
-                notifiedLow = false;
+        lock (stateLock) {
+            if (!active) return;
+
+            if (LastBattery != pct || LastPluggedIn != pluggedIn || LastCharging != charging) {
+                changed = true;
             }
-        } else {
-            bool wasPlugged = prevPluggedIn.Value;
-            bool wasCharging = prevCharging ?? false;
+            LastBattery = pct;
+            LastPluggedIn = pluggedIn;
+            LastCharging = charging;
 
-            if (pct >= LOW_BATTERY_RESET) {
-                notifiedLow = false;
-            }
-
-            if (!wasPlugged && pluggedIn) {
-                notifiedLow = false;
-                if (isFull) {
-                    notifiedFull = true;
-                    EmitNotice("Magic Keyboard Fully Charged", string.Format("Plugged in — battery is already full ({0}%).", pct));
-                } else {
-                    notifiedFull = false;
-                    EmitNotice("Magic Keyboard Charging", string.Format("Plugged in and charging ({0}%).", pct));
-                }
-            } else if (wasPlugged && !pluggedIn) {
-                notifiedFull = false;
-                if (pct <= LOW_BATTERY_THRESHOLD) {
+            if (!prevPluggedIn.HasValue) {
+                // Initial read on connect/startup: establish baseline silently unless already <= 20% unplugged
+                prevPluggedIn = pluggedIn;
+                prevCharging = charging;
+                notifiedFull = isFull;
+                if (!pluggedIn && pct <= LOW_BATTERY_THRESHOLD) {
                     notifiedLow = true;
-                    EmitNotice("Magic Keyboard Unplugged", string.Format("Running on battery ({0}%) — battery is low. Connect a charger soon.", pct));
+                    noticeTitle = "Magic Keyboard Low Battery";
+                    noticeBody = string.Format("Battery is low ({0}%). Connect a charger soon.", pct);
                 } else {
                     notifiedLow = false;
-                    EmitNotice("Magic Keyboard Unplugged", string.Format("Running on battery ({0}%).", pct));
                 }
-            } else if (pluggedIn && !notifiedFull && (pct >= 100 || (wasCharging && !charging))) {
-                notifiedFull = true;
-                EmitNotice("Magic Keyboard Fully Charged", string.Format("Battery is full ({0}%). You can unplug the charger.", pct));
-            } else if (pluggedIn && !wasCharging && charging && pct < 100) {
-                notifiedFull = false;
-                EmitNotice("Magic Keyboard Charging", string.Format("Charging resumed ({0}%).", pct));
-            } else if (!pluggedIn && !notifiedLow && pct <= LOW_BATTERY_THRESHOLD) {
-                notifiedLow = true;
-                EmitNotice("Magic Keyboard Low Battery", string.Format("Battery is at {0}%. Connect a charger soon.", pct));
-            }
+            } else {
+                bool wasPlugged = prevPluggedIn.Value;
+                bool wasCharging = prevCharging ?? false;
 
-            prevPluggedIn = pluggedIn;
-            prevCharging = charging;
+                if (pct >= LOW_BATTERY_RESET) {
+                    notifiedLow = false;
+                }
+
+                if (!wasPlugged && pluggedIn) {
+                    notifiedLow = false;
+                    if (isFull) {
+                        notifiedFull = true;
+                        noticeTitle = "Magic Keyboard Fully Charged";
+                        noticeBody = string.Format("Plugged in — battery is already full ({0}%).", pct);
+                    } else {
+                        notifiedFull = false;
+                        noticeTitle = "Magic Keyboard Charging";
+                        noticeBody = string.Format("Plugged in and charging ({0}%).", pct);
+                    }
+                } else if (wasPlugged && !pluggedIn) {
+                    notifiedFull = false;
+                    if (pct <= LOW_BATTERY_THRESHOLD) {
+                        notifiedLow = true;
+                        noticeTitle = "Magic Keyboard Unplugged";
+                        noticeBody = string.Format("Running on battery ({0}%) — battery is low. Connect a charger soon.", pct);
+                    } else {
+                        notifiedLow = false;
+                        noticeTitle = "Magic Keyboard Unplugged";
+                        noticeBody = string.Format("Running on battery ({0}%).", pct);
+                    }
+                } else if (pluggedIn && !notifiedFull && (pct >= 100 || (wasCharging && !charging))) {
+                    notifiedFull = true;
+                    noticeTitle = "Magic Keyboard Fully Charged";
+                    noticeBody = string.Format("Battery is full ({0}%). You can unplug the charger.", pct);
+                } else if (pluggedIn && !wasCharging && charging && pct < 100) {
+                    notifiedFull = false;
+                    noticeTitle = "Magic Keyboard Charging";
+                    noticeBody = string.Format("Charging resumed ({0}%).", pct);
+                } else if (!pluggedIn && !notifiedLow && pct <= LOW_BATTERY_THRESHOLD) {
+                    notifiedLow = true;
+                    noticeTitle = "Magic Keyboard Low Battery";
+                    noticeBody = string.Format("Battery is at {0}%. Connect a charger soon.", pct);
+                }
+
+                prevPluggedIn = pluggedIn;
+                prevCharging = charging;
+            }
         }
 
-        var ev = BatteryUpdated;
-        if (ev != null) ev();
+        if (noticeTitle != null) EmitNotice(noticeTitle, noticeBody);
+        if (changed) {
+            var ev = BatteryUpdated;
+            if (ev != null) ev();
+        }
     }
 
     private static void EmitNotice(string title, string body) {
@@ -1087,9 +1177,9 @@ class MagicKeyApp : ApplicationContext {
     private void ToggleFnLock() {
         fnLocked = !fnLocked;
         bool lockedNow = fnLocked;
-        UpdateTrayUi();
         try {
             uiCtx.Post(_ => {
+                UpdateTrayUi();
                 try {
                     tray.ShowBalloonTip(
                         2500,

@@ -1,8 +1,8 @@
 # MagicKeyHelper — Apple Magic Keyboard 2 (A1644) Companion for Windows 11
 
-> **AI Disclosure & Code Audit:** This program was created using **Antigravity** and **Gemini** models. The complete source code (`MagicKeyHelper.cs` and `MagicBatterySync.cs`) was independently audited via **Claude** for security, memory safety, efficiency, and anti-cheat hygiene, and all identified bugs were patched prior to release.
+> **AI Disclosure & Code Review:** This program was created using **Antigravity** and **Gemini** models. The C# source files (`MagicKeyHelper.cs` and `MagicBatterySync.cs`) were reviewed via **Claude** (static source-only review, not executed); major findings were patched, and remaining inherent trade-offs are documented under [Known Limitations](#known-limitations--future-model-support).
 
-A lightweight, open-source, **0% idle CPU** Windows 11 companion utility for the **Apple Magic Keyboard 2 (Model A1644)** over **Bluetooth and USB**. Pairs with Apple's official Microsoft WHQL-signed Boot Camp driver (`KeyMagic2.sys`) to bring native macOS-like top-row media keys, **Function Lock** with Caps Lock LED feedback, **native Windows 11 brightness OSD**, **DDC/CI external monitor brightness control**, **live charging, full-battery & 20% low-battery notifications**, and **native Windows 11 Quick Settings Bluetooth battery percentage** — without Windows Test-Signing Mode, subscriptions, bloatware, or telemetry.
+A lightweight, open-source, **near-zero idle CPU** Windows 11 companion utility for the **Apple Magic Keyboard 2 (Model A1644)** over **Bluetooth and USB**. Pairs with Apple's official Microsoft WHQL-signed Boot Camp driver (`KeyMagic2.sys`) to bring native macOS-like top-row media keys, **Function Lock** with Caps Lock LED feedback, **native Windows 11 brightness OSD**, **DDC/CI external monitor brightness control**, **live charging, full-battery & 20% low-battery notifications**, and **native Windows 11 Quick Settings Bluetooth battery percentage** — without Windows Test-Signing Mode, subscriptions, bloatware, or telemetry.
 
 ---
 
@@ -12,18 +12,18 @@ Using an Apple Magic Keyboard 2 on Windows 11 normally means choosing between de
 
 **MagicKeyHelper** solves this cleanly with two tiny, source-visible C# executables compiled locally using Windows' built-in `.NET Framework` compiler (`csc.exe`) — **zero third-party libraries, zero network access, and zero background bloat**:
 
-| Feature | MagicKeyHelper + `KeyMagic2.sys` | Paid Suites | Unsigned Kernel Drivers |
+| Feature | MagicKeyHelper + `KeyMagic2.sys` | Commercial Suites | Unsigned Kernel Drivers |
 | :--- | :--- | :--- | :--- |
-| **Free & Open Source** | Yes (MIT) | Subscription | Yes |
+| **Free & Open Source** | Yes (MIT) | Usually paid / subscription | Yes |
 | **No `TESTSIGNING` Mode Required** | Yes (uses Microsoft WHQL-signed Apple `KeyMagic2.sys`) | Yes | No |
-| **Preserves `Ctrl` / `Option` / `Cmd` Layout** | Yes (100% untouched) | Configurable | Swaps by default |
+| **Preserves `Ctrl` / `Option` / `Cmd` Layout** | Yes (100% untouched) | Configurable | Often swapped by default |
 | **Function Lock + Caps Lock LED Blink** | Yes (`Option + Esc`, 2 blinks ON / 1 blink OFF) | Varies | No |
-| **Native Windows 11 Brightness OSD + External DDC/CI Sync** | Yes (`IFlyoutDisplay` + `dxva2.dll` + Quick Settings mirror) | Partial | No |
-| **Native Windows 11 Quick Settings Bluetooth Battery %** | Yes (`DEVPKEY_Bluetooth_Battery`) | Tray icon only | No |
-| **Live Charging / Unplugged / 100% Full / 20% Low-Battery Notifications** | Yes (native Windows 11 toast with `fn` icon) | Tray only | No |
-| **Dual-Keyboard / Laptop Safe (e.g., ThinkPad)** | Yes (Raw Input device isolation + 0% CPU deep idle on disconnect) | Varies | Partial |
-| **Anti-Cheat Auto-Unhook (HoYoverse, Riot)** | Yes (`UnhookWindowsHookEx` automatically) | No | Blocked by Vanguard/HoYo |
-| **Resource Usage** | **~7 MB Private RAM, 0% Idle CPU** | 30–100+ MB | ~0 MB |
+| **Native Windows 11 Brightness OSD + External DDC/CI Sync** | Yes (`IFlyoutDisplay` + debounced `dxva2.dll` + Quick Settings mirror) | Varies | No |
+| **Native Windows 11 Quick Settings Bluetooth Battery %** | Yes (`DEVPKEY_Bluetooth_Battery`) | Varies | No |
+| **Live Charging / Unplugged / 100% Full / 20% Low-Battery Notifications** | Yes (native Windows 11 toast with `fn` icon) | Varies | No |
+| **Dual-Keyboard / Laptop Isolation (e.g., ThinkPad)** | Best-effort (Raw Input tracking + low-activity idle on disconnect) | Varies | Partial |
+| **Anti-Cheat Auto-Unhook (HoYoverse, Riot)** | Best-effort (`UnhookWindowsHookEx`; use at own risk) | Rarely | Often incompatible with Secure Boot / kernel anti-cheat |
+| **Footprint** | **~5–8 MB Private Working Set, ~0% idle CPU in Task Manager** | Varies | Minimal |
 
 ---
 
@@ -51,7 +51,7 @@ Your **`Control`**, **`Option (Alt)`**, and **`Command (Win)`** keys remain 100%
 | `Fn + Backspace` / `Fn + Arrows` | `Delete` / `Home`, `End`, `Page Up`, `Page Down` *(native via `KeyMagic2.sys`)* |
 | **Windows 11 Quick Settings → Bluetooth** | Displays live **Magic Keyboard battery %** natively |
 | **Windows 11 Quick Settings Brightness Slider** | Automatically mirrors slider changes to external **DDC/CI** monitors when the laptop lid is open |
-| **Live Battery & Charging Notifications** | Instant native Windows 11 notifications on **Charging**, **Unplugged**, **100% Fully Charged**, and **Low Battery (≤ 20%)** (event-driven kernel `ReadFile` on `Col02`, 0% idle CPU) |
+| **Live Battery & Charging Notifications** | Instant native Windows 11 notifications on **Charging**, **Unplugged**, **100% Fully Charged**, and **Low Battery (≤ 20%)** (event-driven `ReadFile` on `Col02` + 5-min slow-drain safeguard) |
 
 ---
 
@@ -59,11 +59,11 @@ Your **`Control`**, **`Option (Alt)`**, and **`Command (Win)`** keys remain 100%
 
 This project follows strict least-privilege separation and contains **zero networking**, **zero disk/keystroke logging**, and **zero process-memory access** (`OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`, and `CreateRemoteThread` are completely absent):
 
-1. **`MagicKeyHelper.exe` (~45 KB, Standard Non-Admin User)**
+1. **`MagicKeyHelper.exe` (~48 KB, Standard Non-Admin User)**
    * Installed into Admin-protected `C:\Program Files\MagicKeyHelper\` and runs via Task Scheduler with **`RunLevel: Limited`** (no Administrator privileges).
    * Uses strict Apple Vendor ID + Product ID matching (`VID&0001004C` + `PID&0267` for Bluetooth, `VID_05AC` + `PID_0267` for USB).
-   * **True 0% CPU Deep Idle on Disconnect:** When the Magic Keyboard is turned off or unplugged, `MagicKeyHelper` detaches `WH_KEYBOARD_LL`, detaches `SetWinEventHook`, stops all timers, switches Raw Input to `RIDEV_DEVNOTIFY`-only (so built-in laptop typing wakes the process zero times), and puts the HID battery reader to sleep.
-   * **Anti-Cheat Game Guard:** Uses `CreateToolhelp32Snapshot` (no process handles opened) combined with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` to automatically call `UnhookWindowsHookEx()` whenever **HoYoPlay (visible window)**, **Genshin Impact**, **Honkai: Star Rail**, **Zenless Zone Zero**, **Honkai Impact 3rd**, **VALORANT**, or **League of Legends** is running, then automatically re-attaches when closed. *(Apple's WHQL-signed `KeyMagic2.sys` keeps `F1–F12` and `Fn + F7–F12` media/volume keys working natively while hooks are paused.)*
+   * **Low-Activity Idle on Disconnect:** When the Magic Keyboard is turned off or unplugged, `MagicKeyHelper` detaches `WH_KEYBOARD_LL`, detaches `SetWinEventHook`, stops all timers (including the 5-min battery poll), switches Raw Input to `RIDEV_DEVNOTIFY`-only (so built-in laptop typing does not wake the app), and puts the HID battery reader to sleep. *(The passive `WmiMonitorBrightnessEvent` listener remains active so the laptop's Quick Settings brightness slider can still mirror to external DDC/CI monitors.)*
+   * **Anti-Cheat Game Guard (Best-Effort):** Uses `CreateToolhelp32Snapshot` (no process handles opened) combined with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` to automatically call `UnhookWindowsHookEx()` whenever **HoYoPlay (visible window)**, **Genshin Impact**, **Honkai: Star Rail**, **Zenless Zone Zero**, **Honkai Impact 3rd**, **VALORANT**, or **League of Legends** is running, then automatically re-attaches when closed. *(This reduces exposure but does **not** guarantee immunity from kernel anti-cheats — use with Vanguard or HoYoverse titles at your own risk. Apple's WHQL-signed `KeyMagic2.sys` keeps `F1–F12` and `Fn + F7–F12` media/volume keys working natively while hooks are paused.)*
 2. **`MagicBatterySync.exe` (~7 KB, Elevated One-Shot Task)**
    * Installed into Admin-protected `C:\Program Files\MagicKeyHelper\`.
    * Contains **zero keyboard hooks** (`SetWindowsHookEx` absent) and **zero input synthesis** (`SendInput` absent).
@@ -83,7 +83,21 @@ This project follows strict least-privilege separation and contains **zero netwo
 ## Installation
 
 ### Step 1: Install Apple's Official `KeyMagic2` Driver (Microsoft WHQL-Signed)
-Apple's proprietary Boot Camp driver is **not** bundled in this repository. Obtain the official `AppleKeyboardMagic2` folder (`Keymagic2.inf`, `KeyMagic2.sys`, `KeyMagic2.cat`, and layout DLLs) from Apple's Boot Camp Support Software (e.g., via [`timsutton/brigadier`](https://github.com/timsutton/brigadier) or verified WHQL-signed extractions such as [`drpoutine/AppleKeyboard4Win`](https://github.com/drpoutine/AppleKeyboard4Win)), verify the Microsoft WHQL signatures with `Get-AuthenticodeSignature`, then install it in an **Administrator PowerShell**:
+Apple's proprietary Boot Camp driver is **not** bundled in this repository. For supply-chain safety, extract the `AppleKeyboardMagic2` folder (`Keymagic2.inf`, `KeyMagic2.sys`, `KeyMagic2.cat`, and layout DLLs) directly from Apple's official Boot Camp Support Software (for example using [`timsutton/brigadier`](https://github.com/timsutton/brigadier) directly against Apple's CDN).
+
+Before installing, verify the Microsoft WHQL signature and file hash of `KeyMagic2.sys` in PowerShell:
+
+```powershell
+Get-AuthenticodeSignature "path\to\AppleKeyboardMagic2\KeyMagic2.sys" | Format-List Status, SignerCertificate
+Get-FileHash "path\to\AppleKeyboardMagic2\KeyMagic2.sys" -Algorithm SHA256
+```
+
+Confirm that:
+* **`Status`** is **`Valid`**
+* **`SignerCertificate.Subject`** is `CN=Microsoft Windows Hardware Compatibility Publisher, O=Microsoft Corporation, L=Redmond, S=Washington, C=US`
+* *(Reference SHA-256 for `KeyMagic2.sys` v6.1.7600.0: `3EDD0C81C5D0AD960CC452665B0603E6A9403AF8C74B2AB5DC716A32ECA27366`)*
+
+Then install it in an **Administrator PowerShell**:
 
 ```powershell
 pnputil /add-driver "path\to\AppleKeyboardMagic2\Keymagic2.inf" /install
@@ -135,8 +149,12 @@ This stops `MagicKeyHelper.exe`, removes both Scheduled Tasks, deletes the Start
 ## Known Limitations & Future Model Support
 
 * **Physical `Eject` key (`0xB8`):** Apple's signed `KeyMagic2.sys` driver drops the physical `Eject` bit inside the kernel; use **`Right Option + P`** or Apple's built-in **`Fn + Shift + F11`** for `Print Screen`.
+* **Best-effort dual-keyboard attribution:** Windows delivers `WH_KEYBOARD_LL` synchronously before `WM_INPUT`, so the very first keystroke when switching directly between a built-in laptop keyboard and the Magic Keyboard can occasionally lag by one key.
+* **Undocumented Windows 11 brightness flyout COM call:** The native OSD invokes `IFlyoutDisplay` (vtable slot 3) gated on Windows 11 (`Build >= 22000`). While stable across current Windows 11 builds, a future Windows update could theoretically change that internal interface.
+* **Anti-cheat caveat:** Auto-unhook lowers exposure once a protected game is detected, but a brief detection window exists at launch, `SetWinEventHook` remains active while connected, and `SendInput` is used for Fn-Locked shortcuts. Use alongside kernel anti-cheats (Vanguard, HoYoverse) at your own risk, or pause/exit `MagicKeyHelper` beforehand.
 * **Elevated windows (UIPI):** Because `MagicKeyHelper.exe` intentionally runs as a standard non-admin user, `Option + Esc` and Fn-Locked shortcuts won't trigger while an Administrator window has focus (`Fn + F7–F12` still work via `KeyMagic2.sys`).
 * **Clamshell mode Quick Settings slider:** Windows 11 disables its Quick Settings brightness slider when a laptop lid is closed; `F1`/`F2` still adjust external DDC/CI monitors directly, and opening the lid automatically enables live Quick Settings slider mirroring.
+* **Unsigned release binaries:** `SHA256SUMS.txt` detects download corruption, not repository compromise; security-conscious users can compile locally from the readable `.cs` files with `Build-And-Install.ps1`.
 * **Other Magic Keyboard models:** Currently strictly scoped to Model A1644 (`PID 0267`). Adding **A1843** (`PID 026C`, Magic Keyboard 2 with Numeric Keypad) is a 2-line addition in `IsAppleMagicKeyboard2()` in both `.cs` files.
 
 ---

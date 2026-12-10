@@ -134,7 +134,7 @@ static class MagicBatterySync {
                 if (HidD_GetInputReport(h, rep, 3) && rep[2] <= 100) {
                     return PushBattery(rep[2]) ? 0 : 1; // Non-zero if CM_Set_DevNode_PropertyW failed (e.g. non-admin)
                 }
-                return 0;
+                return 1; // HID battery report read failed
             } finally {
                 CloseHandle(h);
             }
