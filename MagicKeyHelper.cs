@@ -628,9 +628,13 @@ static class BatteryReader {
     private static readonly object handleLock = new object();
     private static IntPtr activeHandle = new IntPtr(-1);
 
+    private const int LOW_BATTERY_THRESHOLD = 20;
+    private const int LOW_BATTERY_RESET = 25;
+
     private static bool? prevPluggedIn = null;
     private static bool? prevCharging = null;
     private static bool notifiedFull = false;
+    private static bool notifiedLow = false;
 
     public static void Start() { new Thread(ReadLoop) { IsBackground = true, Name = "BatteryReader" }.Start(); }
 
@@ -651,6 +655,7 @@ static class BatteryReader {
             prevPluggedIn = null;
             prevCharging = null;
             notifiedFull = false;
+            notifiedLow = false;
         }
         wakeEvent.Set();
     }
@@ -674,15 +679,26 @@ static class BatteryReader {
         LastCharging = charging;
 
         if (!prevPluggedIn.HasValue) {
-            // Initial read on connect/startup: establish baseline silently
+            // Initial read on connect/startup: establish baseline silently unless already <= 20% unplugged
             prevPluggedIn = pluggedIn;
             prevCharging = charging;
             notifiedFull = isFull;
+            if (!pluggedIn && pct <= LOW_BATTERY_THRESHOLD) {
+                notifiedLow = true;
+                EmitNotice("Magic Keyboard Low Battery", string.Format("Battery is low ({0}%). Connect a charger soon.", pct));
+            } else {
+                notifiedLow = false;
+            }
         } else {
             bool wasPlugged = prevPluggedIn.Value;
             bool wasCharging = prevCharging ?? false;
 
+            if (pct >= LOW_BATTERY_RESET) {
+                notifiedLow = false;
+            }
+
             if (!wasPlugged && pluggedIn) {
+                notifiedLow = false;
                 if (isFull) {
                     notifiedFull = true;
                     EmitNotice("Magic Keyboard Fully Charged", string.Format("Plugged in — battery is already full ({0}%).", pct));
@@ -692,13 +708,22 @@ static class BatteryReader {
                 }
             } else if (wasPlugged && !pluggedIn) {
                 notifiedFull = false;
-                EmitNotice("Magic Keyboard Unplugged", string.Format("Running on battery ({0}%).", pct));
+                if (pct <= LOW_BATTERY_THRESHOLD) {
+                    notifiedLow = true;
+                    EmitNotice("Magic Keyboard Unplugged", string.Format("Running on battery ({0}%) — battery is low. Connect a charger soon.", pct));
+                } else {
+                    notifiedLow = false;
+                    EmitNotice("Magic Keyboard Unplugged", string.Format("Running on battery ({0}%).", pct));
+                }
             } else if (pluggedIn && !notifiedFull && (pct >= 100 || (wasCharging && !charging))) {
                 notifiedFull = true;
                 EmitNotice("Magic Keyboard Fully Charged", string.Format("Battery is full ({0}%). You can unplug the charger.", pct));
             } else if (pluggedIn && !wasCharging && charging && pct < 100) {
                 notifiedFull = false;
                 EmitNotice("Magic Keyboard Charging", string.Format("Charging resumed ({0}%).", pct));
+            } else if (!pluggedIn && !notifiedLow && pct <= LOW_BATTERY_THRESHOLD) {
+                notifiedLow = true;
+                EmitNotice("Magic Keyboard Low Battery", string.Format("Battery is at {0}%. Connect a charger soon.", pct));
             }
 
             prevPluggedIn = pluggedIn;

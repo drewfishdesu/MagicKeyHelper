@@ -2,7 +2,7 @@
 
 > **AI Disclosure & Code Audit:** This program was created using **Antigravity** and **Gemini** models. The complete source code (`MagicKeyHelper.cs` and `MagicBatterySync.cs`) was independently audited via **Claude** for security, memory safety, efficiency, and anti-cheat hygiene, and all identified bugs were patched prior to release.
 
-A lightweight, open-source, **0% idle CPU** Windows 11 companion utility for the **Apple Magic Keyboard 2 (Model A1644)** over **Bluetooth and USB**. Pairs with Apple's official Microsoft WHQL-signed Boot Camp driver (`KeyMagic2.sys`) to bring native macOS-like top-row media keys, **Function Lock** with Caps Lock LED feedback, **native Windows 11 brightness OSD**, **DDC/CI external monitor brightness control**, **live charging & full-battery notifications**, and **native Windows 11 Quick Settings Bluetooth battery percentage** — without Windows Test-Signing Mode, subscriptions, bloatware, or telemetry.
+A lightweight, open-source, **0% idle CPU** Windows 11 companion utility for the **Apple Magic Keyboard 2 (Model A1644)** over **Bluetooth and USB**. Pairs with Apple's official Microsoft WHQL-signed Boot Camp driver (`KeyMagic2.sys`) to bring native macOS-like top-row media keys, **Function Lock** with Caps Lock LED feedback, **native Windows 11 brightness OSD**, **DDC/CI external monitor brightness control**, **live charging, full-battery & 20% low-battery notifications**, and **native Windows 11 Quick Settings Bluetooth battery percentage** — without Windows Test-Signing Mode, subscriptions, bloatware, or telemetry.
 
 ---
 
@@ -20,7 +20,7 @@ Using an Apple Magic Keyboard 2 on Windows 11 normally means choosing between de
 | **Function Lock + Caps Lock LED Blink** | Yes (`Option + Esc`, 2 blinks ON / 1 blink OFF) | Varies | No |
 | **Native Windows 11 Brightness OSD + External DDC/CI Sync** | Yes (`IFlyoutDisplay` + `dxva2.dll` + Quick Settings mirror) | Partial | No |
 | **Native Windows 11 Quick Settings Bluetooth Battery %** | Yes (`DEVPKEY_Bluetooth_Battery`) | Tray icon only | No |
-| **Live Charging / Unplugged / 100% Full Notifications** | Yes (native Windows 11 toast with `fn` icon) | Tray only | No |
+| **Live Charging / Unplugged / 100% Full / 20% Low-Battery Notifications** | Yes (native Windows 11 toast with `fn` icon) | Tray only | No |
 | **Dual-Keyboard / Laptop Safe (e.g., ThinkPad)** | Yes (Raw Input device isolation + 0% CPU deep idle on disconnect) | Varies | Partial |
 | **Anti-Cheat Auto-Unhook (HoYoverse, Riot)** | Yes (`UnhookWindowsHookEx` automatically) | No | Blocked by Vanguard/HoYo |
 | **Resource Usage** | **~7 MB Private RAM, 0% Idle CPU** | 30–100+ MB | ~0 MB |
@@ -51,7 +51,7 @@ Your **`Control`**, **`Option (Alt)`**, and **`Command (Win)`** keys remain 100%
 | `Fn + Backspace` / `Fn + Arrows` | `Delete` / `Home`, `End`, `Page Up`, `Page Down` *(native via `KeyMagic2.sys`)* |
 | **Windows 11 Quick Settings → Bluetooth** | Displays live **Magic Keyboard battery %** natively |
 | **Windows 11 Quick Settings Brightness Slider** | Automatically mirrors slider changes to external **DDC/CI** monitors when the laptop lid is open |
-| **Live Charging Notifications** | Instant native Windows 11 notifications on **Charging**, **Unplugged**, and **100% Fully Charged** (event-driven kernel `ReadFile` on `Col02`, 0% idle CPU) |
+| **Live Battery & Charging Notifications** | Instant native Windows 11 notifications on **Charging**, **Unplugged**, **100% Fully Charged**, and **Low Battery (≤ 20%)** (event-driven kernel `ReadFile` on `Col02`, 0% idle CPU) |
 
 ---
 
@@ -91,20 +91,28 @@ pnputil /add-driver "path\to\AppleKeyboardMagic2\Keymagic2.inf" /install
 
 Toggle your Magic Keyboard's power switch off and back on so Windows binds `KeyMagic2` as the device's lower filter.
 
-### Step 2: Build & Install MagicKeyHelper from Source
-Clone or download this repository, then run `Build-And-Install.ps1` in an **Administrator PowerShell**:
+### Step 2: Install MagicKeyHelper
+
+#### Option A — Pre-Built Release (Recommended)
+1. Download the latest `MagicKeyHelper-v*-win-x64.zip` from [**GitHub Releases**](https://github.com/drewfishdesu/MagicKeyHelper/releases/latest) *(optional: verify its SHA-256 hash against `SHA256SUMS.txt` using `Get-FileHash`)*.
+2. Extract the ZIP and run `Install-Prebuilt.ps1` in an **Administrator PowerShell**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ".\Install-Prebuilt.ps1"
+```
+
+#### Option B — Build & Install from Source
+Clone or download this repository, then run `Build-And-Install.ps1` in an **Administrator PowerShell** (uses Windows' built-in `.NET Framework 4` compiler — no SDK required):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ".\Build-And-Install.ps1"
 ```
 
-The script automatically:
-1. Generates the multi-resolution circular **`fn`** icon (`.ico`).
-2. Compiles `MagicKeyHelper.exe` (with the embedded `fn` icon) and `MagicBatterySync.exe` directly from source.
-3. Deploys both binaries, source files, and the uninstaller into Admin-protected **`C:\Program Files\MagicKeyHelper\`**.
-4. Sets `KeyMagic2`'s `OSXFnBehavior = 0` so `F1–F12` act as standard function keys by default and `Fn + F7–F12` act as native media/volume keys.
-5. Registers the Start Menu shortcut (`AppUserModelID = MagicKeyHelper.App`) for native Windows 11 notifications.
-6. Creates the two least-privilege Task Scheduler tasks (`MagicKeyHelper` as `Limited`, `MagicBatterySync` as `Highest`) and launches them immediately.
+Both installers automatically:
+1. Deploy `MagicKeyHelper.exe` (with embedded circular **`fn`** icon), `MagicBatterySync.exe`, full source files, and the uninstaller into Admin-protected **`C:\Program Files\MagicKeyHelper\`**.
+2. Set `KeyMagic2`'s `OSXFnBehavior = 0` so `F1–F12` act as standard function keys by default and `Fn + F7–F12` act as native media/volume keys.
+3. Register the Start Menu shortcut (`AppUserModelID = MagicKeyHelper.App`) for native Windows 11 notifications.
+4. Create the two least-privilege Task Scheduler tasks (`MagicKeyHelper` as `Limited`, `MagicBatterySync` as `Highest`) and launch them immediately.
 
 ### Step 3 (Optional): Allow Notifications to Bypass Do Not Disturb
 1. Right-click the `fn` tray icon → **Send Test Notification** (registers the app in Windows Settings).
