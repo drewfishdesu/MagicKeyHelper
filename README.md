@@ -40,9 +40,11 @@ Your **`Control`**, **`Option (Alt)`**, and **`Command (Win)`** keys remain 100%
 | `Fn + F10 / F11 / F12` | Mute / Volume Down / Volume Up *(native via `KeyMagic2.sys`)* |
 | `Option + F1 / F2` | Brightness Down / Up *(laptop panel + external DDC/CI monitor + native Windows 11 brightness OSD)* |
 | `Option + F3` | Task View (`Win + Tab`) *(note: `Option + F4` remains standard `Alt + F4`)* |
+| `Option + F5 / F6` | **User-programmable custom actions** *(standard `Alt + F5`/`F6` when set to Default)* |
 | **When Function Lock is ON (blue `fn` tray icon):** | |
 | `F1 / F2` | Brightness Down / Up *(auto-detects laptop panel + external DDC/CI monitor + native Windows 11 brightness OSD)* |
 | `F3 / F4` | Task View (`Win + Tab`) / Search (`Win + S`) *(`Alt + F4` / `Ctrl + F4` still pass through normally)* |
+| `F5 / F6` | **User-programmable custom actions** — pick a preset from the tray menu (**F5 Action** / **F6 Action**) or define custom shortcuts/apps in `%APPDATA%\MagicKeyHelper\config.ini` *(standard `F5`/`F6` by default)* |
 | `F7 / F8 / F9` | Previous Track / Play-Pause / Next Track |
 | `F10 / F11 / F12` | Mute / Volume Down / Volume Up |
 | `Fn + F7` – `F12` | Inverted cleanly back to standard `F7` – `F12` |
@@ -59,15 +61,15 @@ Your **`Control`**, **`Option (Alt)`**, and **`Command (Win)`** keys remain 100%
 
 This project follows strict least-privilege separation and contains **zero networking**, **zero disk/keystroke logging**, and **zero process-memory access** (`OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`, and `CreateRemoteThread` are completely absent):
 
-1. **`MagicKeyHelper.exe` (~48 KB, Standard Non-Admin User)**
-   * Installed into Admin-protected `C:\Program Files\MagicKeyHelper\` and runs via Task Scheduler with **`RunLevel: Limited`** (no Administrator privileges).
+1. **`MagicKeyHelper.exe` (~72 KB, Standard Non-Admin User)**
+   * Installed into Admin-protected `C:\Program Files\MagicKeyHelper\`, hardened with `DefaultDllImportSearchPaths(System32)`, and runs via Task Scheduler with **`RunLevel: Limited`** (no Administrator privileges).
    * Uses strict Apple Vendor ID + Product ID matching (`VID&0001004C` + `PID&0267` for Bluetooth, `VID_05AC` + `PID_0267` for USB).
    * **Low-Activity Idle on Disconnect:** When the Magic Keyboard is turned off or unplugged, `MagicKeyHelper` detaches `WH_KEYBOARD_LL`, detaches `SetWinEventHook`, stops all timers (including the 5-min battery poll), switches Raw Input to `RIDEV_DEVNOTIFY`-only (so built-in laptop typing does not wake the app), and puts the HID battery reader to sleep. *(The passive `WmiMonitorBrightnessEvent` listener remains active so the laptop's Quick Settings brightness slider can still mirror to external DDC/CI monitors.)*
    * **Anti-Cheat Game Guard (Best-Effort):** Uses `CreateToolhelp32Snapshot` (no process handles opened) combined with `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` to automatically call `UnhookWindowsHookEx()` whenever **HoYoPlay (visible window)**, **Genshin Impact**, **Honkai: Star Rail**, **Zenless Zone Zero**, **Honkai Impact 3rd**, **VALORANT**, or **League of Legends** is running, then automatically re-attaches when closed. *(This reduces exposure but does **not** guarantee immunity from kernel anti-cheats — use with Vanguard or HoYoverse titles at your own risk. Apple's WHQL-signed `KeyMagic2.sys` keeps `F1–F12` and `Fn + F7–F12` media/volume keys working natively while hooks are paused.)*
-2. **`MagicBatterySync.exe` (~7 KB, Elevated One-Shot Task)**
+2. **`MagicBatterySync.exe` (~8 KB, Elevated One-Shot Task)**
    * Installed into Admin-protected `C:\Program Files\MagicKeyHelper\`.
    * Contains **zero keyboard hooks** (`SetWindowsHookEx` absent) and **zero input synthesis** (`SendInput` absent).
-   * Runs at logon and every 5 minutes (~50 ms runtime, **0 MB idle RAM**) to read HID Report `0x90` from `Col02` and update Windows 11's native `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`).
+   * Runs at logon and every 5 minutes (~50 ms runtime, **0 MB idle RAM**) to read HID Report `0x90` from `Col02`, update Windows 11's native `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`), and automatically restore `KeyMagic2`'s `OSXFnBehavior = 0` if Windows Plug & Play ever resets it (e.g. after plugging the keyboard into a new USB port).
 
 ---
 
@@ -131,6 +133,22 @@ Both installers automatically:
 ### Step 3 (Optional): Allow Notifications to Bypass Do Not Disturb
 1. Right-click the `fn` tray icon → **Send Test Notification** (registers the app in Windows Settings).
 2. Open **Settings → System → Notifications → Set priority notifications → Apps → Add apps** and select **MagicKeyHelper**.
+
+---
+
+### Customizing the Blank `F5` and `F6` Keys
+Right-click the **`fn`** system tray icon → **F5 Action** or **F6 Action** to:
+* Pick a built-in preset (*Snipping Tool*, *Emoji Picker*, *Clipboard History*, *Show Desktop*, *Voice Typing*, *Calculator*, *Task Manager*, *Lock Screen*, or *Default*),
+* Click **Choose App...** to browse for any `.exe` or Start Menu `.lnk` shortcut *(pressing the key again while the app is focused minimizes it, and pressing it while minimized restores it)*,
+* Click **Open Website...** to enter any website URL *(opens in your default browser; pressing again while the browser is focused minimizes it, and pressing while minimized restores it without opening duplicate tabs)*, or
+* Click **Edit config.ini...** to set any custom shortcut or target in `%APPDATA%\MagicKeyHelper\config.ini`:
+
+```ini
+F5=key:Win+Shift+S
+F6=app:https://github.com/
+```
+
+Supported values: `none`, `key:<Combo>` (e.g. `key:Ctrl+Shift+Esc`, `key:Win+.`), `app:<Executable, Shortcut, or URL>` (e.g. `app:calc.exe`, `app:https://example.com/`), and `lock`. Changes saved to `config.ini` reload automatically on your next window switch or tray right-click.
 
 ---
 

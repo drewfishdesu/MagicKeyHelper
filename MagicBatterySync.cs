@@ -4,16 +4,25 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 static class MagicBatterySync {
+    const uint RIDI_DEVICENAME = 0x20000007;
+    const uint CM_GETIDLIST_FILTER_BT_PRESENT = 0x00000101; // CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
+    const uint CR_BUFFER_SMALL = 0x0000001A;
+    static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
     [StructLayout(LayoutKind.Sequential)]
     struct RAWINPUTDEVICELIST { public IntPtr hDevice; public uint dwType; }
     [StructLayout(LayoutKind.Sequential)]
     struct DEVPROPKEY { public Guid fmtid; public uint pid; }
 
-    [DllImport("user32.dll")] static extern uint GetRawInputDeviceList(IntPtr pList, ref uint pNum, uint cbSize);
+    [DllImport("user32.dll")]
+    static extern uint GetRawInputDeviceList([Out] RAWINPUTDEVICELIST[] pList, ref uint pNum, uint cbSize);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern uint GetRawInputDeviceInfo(IntPtr hDevice, uint uiCommand, IntPtr pData, ref uint pcbSize);
+    static extern uint GetRawInputDeviceInfo(IntPtr hDevice, uint uiCommand, [Out] char[] pData, ref uint pcbSize);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
@@ -43,66 +52,88 @@ static class MagicBatterySync {
     }
 
     static string FindCol02Path() {
-        uint num = 0;
         uint sz = (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICELIST));
-        GetRawInputDeviceList(IntPtr.Zero, ref num, sz);
-        if (num == 0) return null;
-        IntPtr buf = Marshal.AllocHGlobal((int)(num * sz));
-        try {
-            if (GetRawInputDeviceList(buf, ref num, sz) == unchecked((uint)-1)) return null;
-            for (int i = 0; i < num; i++) {
-                var item = Marshal.PtrToStructure<RAWINPUTDEVICELIST>(IntPtr.Add(buf, i * (int)sz));
-                if (item.dwType != 2) continue;
-                uint len = 0;
-                GetRawInputDeviceInfo(item.hDevice, 0x20000007, IntPtr.Zero, ref len);
-                if (len == 0) continue;
-                IntPtr nb = Marshal.AllocHGlobal((int)(len * 2));
-                try {
-                    GetRawInputDeviceInfo(item.hDevice, 0x20000007, nb, ref len);
-                    string name = Marshal.PtrToStringUni(nb);
-                    if (IsAppleMagicKeyboard2(name) && Has(name, "Col02")) {
-                        return name;
-                    }
-                } finally { Marshal.FreeHGlobal(nb); }
+        RAWINPUTDEVICELIST[] list = null;
+        uint count = 0;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            uint num = 0;
+            if (GetRawInputDeviceList(null, ref num, sz) == unchecked((uint)-1) || num == 0) return null;
+            list = new RAWINPUTDEVICELIST[num];
+            uint rc = GetRawInputDeviceList(list, ref num, sz);
+            if (rc != unchecked((uint)-1)) {
+                count = Math.Min(rc, (uint)list.Length);
+                break;
             }
-        } finally { Marshal.FreeHGlobal(buf); }
+            list = null;
+        }
+        if (list == null || count == 0) return null;
+
+        char[] nameBuf = new char[256];
+        for (uint i = 0; i < count; i++) {
+            if (list[i].dwType != 2) continue;
+            uint cap = (uint)nameBuf.Length;
+            uint rc = GetRawInputDeviceInfo(list[i].hDevice, RIDI_DEVICENAME, nameBuf, ref cap);
+            if (rc == unchecked((uint)-1) && cap > (uint)nameBuf.Length) {
+                nameBuf = new char[cap];
+                rc = GetRawInputDeviceInfo(list[i].hDevice, RIDI_DEVICENAME, nameBuf, ref cap);
+            }
+            if (rc == unchecked((uint)-1) || rc == 0) continue;
+
+            int maxLen = (int)Math.Min(rc, (uint)nameBuf.Length);
+            int slen = 0;
+            while (slen < maxLen && nameBuf[slen] != '\0') slen++;
+            if (slen == 0) continue;
+
+            string name = new string(nameBuf, 0, slen);
+            if (IsAppleMagicKeyboard2(name) && Has(name, "Col02")) {
+                return name;
+            }
+        }
         return null;
     }
 
     static bool PushBattery(byte level) {
-        uint listLen;
-        if (CM_Get_Device_ID_List_SizeW(out listLen, null, 0x00000100) != 0 || listLen == 0) return false;
-        char[] buf = new char[listLen];
-        if (CM_Get_Device_ID_ListW(null, buf, listLen, 0x00000100) != 0) return false;
+        char[] buf = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            uint listLen;
+            uint cr = CM_Get_Device_ID_List_SizeW(out listLen, "BTHENUM", CM_GETIDLIST_FILTER_BT_PRESENT);
+            if (cr != 0) return false;
+            if (listLen <= 1) return true; // No present BT device (e.g. USB-only)
+            buf = new char[listLen];
+            cr = CM_Get_Device_ID_ListW("BTHENUM", buf, listLen, CM_GETIDLIST_FILTER_BT_PRESENT);
+            if (cr == 0) break;
+            buf = null;
+            if (cr != CR_BUFFER_SMALL) return false;
+        }
+        if (buf == null) return false;
 
         string[] ids = new string(buf).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
-        Guid? containerGuid = null;
-        var targets = new List<uint>();
+        var containerGuids = new HashSet<Guid>();
+        var targets = new HashSet<uint>();
+        byte[] gbuf = new byte[16];
 
         foreach (string id in ids) {
-            if (id.IndexOf("BTHENUM\\", StringComparison.OrdinalIgnoreCase) == 0 &&
+            if (id.StartsWith("BTHENUM\\", StringComparison.OrdinalIgnoreCase) &&
                 IsAppleMagicKeyboard2(id)) {
                 uint devInst;
                 if (CM_Locate_DevNodeW(out devInst, id, 0) == 0) {
                     targets.Add(devInst);
-                    byte[] gbuf = new byte[16];
                     uint ptype, psz = 16;
                     if (CM_Get_DevNode_PropertyW(devInst, ref KEY_CONTAINER_ID, out ptype, gbuf, ref psz, 0) == 0 && psz == 16) {
-                        containerGuid = new Guid(gbuf);
+                        containerGuids.Add(new Guid(gbuf));
                     }
                 }
             }
         }
 
-        if (containerGuid.HasValue) {
+        if (containerGuids.Count > 0) {
             foreach (string id in ids) {
-                if (id.IndexOf("BTHENUM\\DEV_", StringComparison.OrdinalIgnoreCase) == 0) {
+                if (id.StartsWith("BTHENUM\\DEV_", StringComparison.OrdinalIgnoreCase)) {
                     uint devInst;
                     if (CM_Locate_DevNodeW(out devInst, id, 0) == 0) {
-                        byte[] gbuf = new byte[16];
                         uint ptype, psz = 16;
                         if (CM_Get_DevNode_PropertyW(devInst, ref KEY_CONTAINER_ID, out ptype, gbuf, ref psz, 0) == 0 && psz == 16) {
-                            if (new Guid(gbuf) == containerGuid.Value && !targets.Contains(devInst)) {
+                            if (containerGuids.Contains(new Guid(gbuf))) {
                                 targets.Add(devInst);
                             }
                         }
@@ -122,12 +153,31 @@ static class MagicBatterySync {
         return anyOk;
     }
 
+    // Ensures Apple KeyMagic2 stays in Windows-style F1-F12 mode (OSXFnBehavior = 0x00)
+    // in case Plug & Play re-runs keymagic2.inf (e.g. first USB plug-in on a new port) and resets it to 0x01.
+    static void EnsureOsxFnBehavior() {
+        try {
+            const string keyPath = @"SYSTEM\CurrentControlSet\Services\KeyMagic2";
+            using (var rk = Registry.LocalMachine.OpenSubKey(keyPath, false)) {
+                if (rk == null) return;
+                var val = rk.GetValue("OSXFnBehavior") as byte[];
+                if (val != null && val.Length > 0 && val[0] == 0x00) return;
+            }
+            using (var wk = Registry.LocalMachine.OpenSubKey(keyPath, true)) {
+                if (wk != null) {
+                    wk.SetValue("OSXFnBehavior", new byte[] { 0x00 }, RegistryValueKind.Binary);
+                }
+            }
+        } catch { }
+    }
+
     static int Main() {
         try {
+            EnsureOsxFnBehavior();
             string col02 = FindCol02Path();
             if (col02 == null) return 0; // Keyboard disconnected
             IntPtr h = CreateFile(col02, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-            if (h == new IntPtr(-1)) return 1;
+            if (h == INVALID_HANDLE_VALUE) return 1;
             try {
                 byte[] rep = new byte[3];
                 rep[0] = 0x90;
